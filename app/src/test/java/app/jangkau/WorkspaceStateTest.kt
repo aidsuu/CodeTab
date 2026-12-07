@@ -124,6 +124,80 @@ class WorkspaceStateTest {
         assertFalse(remote.files.keys.any { it.startsWith("/home/user/proj/data/") })
     }
 
+    private fun withCp() {
+        val base = remote.execHandler
+        remote.execHandler = { cmd ->
+            if (cmd.startsWith("cp -a -- ")) {
+                val (from, to) = remote.shellArgs(cmd).takeLast(2)
+                remote.copyTree(from, to); ExecResult(0, "", "")
+            } else base(cmd)
+        }
+    }
+
+    private fun entry(path: String) = remote.stat(path)!!
+
+    @Test fun duplicateAndCopyPasteUseFreeNames() = scope.runTest {
+        withCp()
+        ws.start(); advanceUntilIdle()
+        ws.duplicate(entry("/home/user/proj/train.py")); advanceUntilIdle()
+        assertEquals("print('hi')\n", remote.text("/home/user/proj/train copy.py"))
+        ws.duplicate(entry("/home/user/proj/train.py")); advanceUntilIdle()
+        assertNotNull(remote.stat("/home/user/proj/train copy 2.py"))
+        assertEquals("/home/user/proj/train copy 2.py", ws.selectedPath)
+
+        ws.copyEntry(entry("/home/user/proj/data"))
+        ws.paste("/home/user/proj/data"); advanceUntilIdle()
+        assertTrue(ws.message!!.contains("into itself"))
+        ws.paste("/home/user/proj"); advanceUntilIdle()
+        assertEquals("x,y\n", remote.text("/home/user/proj/data copy/a.csv"))
+        assertNotNull(ws.clipboard)
+        assertTrue(ws.rows().any { it.entry.name == "data copy" })
+    }
+
+    @Test fun cutAndPasteMovesIntoAnotherFolder() = scope.runTest {
+        ws.start(); advanceUntilIdle()
+        ws.open("/home/user/proj/train.py"); advanceUntilIdle()
+        ws.cutEntry(entry("/home/user/proj/train.py"))
+        ws.paste("/home/user/proj/data"); advanceUntilIdle()
+        assertNull(remote.stat("/home/user/proj/train.py"))
+        assertEquals("print('hi')\n", remote.text("/home/user/proj/data/train.py"))
+        assertNull(ws.clipboard)
+        assertTrue(ws.tabs.isEmpty())
+        assertEquals(listOf("data", "a.csv", "train.py", "my run.sh"), ws.rows().map { it.entry.name })
+
+        ws.moveTo(entry("/home/user/proj/data"), "/home/user/proj/data/sub")
+        assertTrue(ws.message!!.contains("into itself"))
+        remote.file("/home/user/proj/train.py", "again\n")
+        ws.moveTo(entry("/home/user/proj/train.py"), "/home/user/proj/data"); advanceUntilIdle()
+        assertTrue(ws.message!!.contains("already exists"))
+        ws.moveTo(entry("/home/user/proj/train.py"), "/home/user/nowhere"); advanceUntilIdle()
+        assertTrue(ws.message!!.contains("does not exist"))
+    }
+
+    @Test fun moveRefusesUnsavedTabsAndFallsBackToMv() = scope.runTest {
+        ws.start(); advanceUntilIdle()
+        ws.open("/home/user/proj/data/a.csv"); advanceUntilIdle()
+        ws.activeTab!!.dirty = true
+        ws.moveTo(entry("/home/user/proj/data"), "~"); advanceUntilIdle()
+        assertTrue(ws.message!!.contains("Save or close a.csv"))
+        assertNotNull(remote.stat("/home/user/proj/data/a.csv"))
+
+        ws.activeTab!!.dirty = false
+        val base = remote.execHandler
+        var mv: String? = null
+        remote.execHandler = { cmd ->
+            if (cmd.startsWith("mv -n -- ")) {
+                mv = cmd; val (from, to) = remote.shellArgs(cmd).takeLast(2); remote.copyTree(from, to); remote.delete(from, true); ExecResult(0, "", "")
+            } else base(cmd)
+        }
+        remote.failRename = true
+        ws.moveTo(entry("/home/user/proj/data"), "~"); advanceUntilIdle()
+        assertNotNull(mv)
+        assertEquals("x,y\n", remote.text("/home/user/data/a.csv"))
+        assertTrue(ws.tabs.isEmpty())
+        assertTrue(ws.message!!.startsWith("Moved data"))
+    }
+
     @Test fun lostConnectionIsFlagged() = scope.runTest {
         remote.isConnected = false
         remote.execHandler = { throw app.jangkau.core.CoreException.Closed("Connection closed") }

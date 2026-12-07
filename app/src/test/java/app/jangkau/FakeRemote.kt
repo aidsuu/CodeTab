@@ -26,6 +26,7 @@ class FakeRemote(override val home: String = "/home/user") : Remote {
     var execHandler: (String) -> ExecResult = { ExecResult(127, "", "command not found") }
     var clock = 1_700_000_000L
     var pingMs: Int? = 20
+    var failRename = false
     val terminalCommands = mutableListOf<String?>()
 
     fun file(path: String, text: String) {
@@ -52,9 +53,26 @@ class FakeRemote(override val home: String = "/home/user") : Remote {
     override fun write(path: String, data: ByteArray) { files[path] = data; clock += 5; mtimes[path] = clock }
     override fun mkdir(path: String) { dirs += path }
     override fun rename(from: String, to: String) {
-        files.remove(from)?.let { files[to] = it; mtimes[to] = mtimes.remove(from) ?: 0 }
-        if (dirs.remove(from)) dirs += to
+        if (failRename) throw java.io.IOException("Failure")
+        if (entry(to) != null) throw java.io.IOException("$to exists")
+        val moved = { p: String -> if (p == from) to else if (p.startsWith("$from/")) to + p.substring(from.length) else null }
+        files.keys.toList().forEach { p -> moved(p)?.let { files[it] = files.remove(p)!!; mtimes[it] = mtimes.remove(p) ?: 0 } }
+        dirs.toList().forEach { p -> moved(p)?.let { dirs.remove(p); dirs += it } }
     }
+    /** what `cp -a src dst` would do */
+    fun copyTree(from: String, to: String) {
+        val moved = { p: String -> if (p == from) to else if (p.startsWith("$from/")) to + p.substring(from.length) else null }
+        files.keys.toList().forEach { p -> moved(p)?.let { files[it] = files[p]!!.copyOf(); mtimes[it] = mtimes[p] ?: 0 } }
+        dirs.toList().forEach { p -> moved(p)?.let { dirs += it } }
+    }
+
+    /** the words of a command built with shQuote, unquoted */
+    fun shellArgs(cmd: String): List<String> =
+        Regex("""'(?:[^']|'\\'')*'|\S+""").findAll(cmd).map { m ->
+            val w = m.value
+            if (w.startsWith("'")) w.substring(1, w.length - 1).replace("""'\''""", "'") else w
+        }.toList()
+
     override fun delete(path: String, isDir: Boolean) {
         files.keys.removeAll { it == path || it.startsWith("$path/") }
         dirs.removeAll { it == path || it.startsWith("$path/") }

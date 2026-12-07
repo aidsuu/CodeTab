@@ -144,6 +144,9 @@ class GitState {
 
 data class SaveConflict(val tab: EditorTab)
 
+/** a file or folder picked with Cut or Copy, waiting to be pasted */
+data class FileClip(val entry: RemoteEntry, val cut: Boolean)
+
 data class TreeRow(val entry: RemoteEntry, val depth: Int, val expanded: Boolean, val loading: Boolean, val hint: String? = null)
 
 class WorkspaceState(
@@ -162,6 +165,7 @@ class WorkspaceState(
     private val expanded = mutableStateMapOf<String, Boolean>()
     private val loading = mutableStateMapOf<String, Boolean>()
     var selectedPath by mutableStateOf<String?>(null)
+    var clipboard by mutableStateOf<FileClip?>(null)
 
     val tabs = mutableStateListOf<EditorTab>()
     var activeKey by mutableStateOf<String?>(null)
@@ -376,6 +380,108 @@ class WorkspaceState(
             tabs.filter { it.path == entry.path || pathRelativeTo(it.path, entry.path) != null }
                 .forEach { closeTab(it, force = true) }
             message = "${entry.name} deleted"
+        }
+        refreshGit()
+    }
+
+    fun cutEntry(entry: RemoteEntry) {
+        clipboard = FileClip(entry, cut = true)
+        message = "Cut ${entry.name}. Paste it into another folder to move it"
+    }
+
+    fun copyEntry(entry: RemoteEntry) {
+        clipboard = FileClip(entry, cut = false)
+        message = "Copied ${entry.name}"
+    }
+
+    /** pastes the clipboard into [dir]: a cut entry is moved there, a copied one is copied with a free name */
+    fun paste(dir: String) {
+        val clip = clipboard ?: return
+        if (clip.cut) {
+            moveTo(clip.entry, dir) { clipboard = null }
+        } else {
+            launchIo("Could not paste") {
+                val target = copyOnServer(clip.entry, dir)
+                afterCopy(dir, target)
+            }
+        }
+    }
+
+    fun duplicate(entry: RemoteEntry) = launchIo("Could not duplicate") {
+        val dir = pathParent(entry.path)
+        val target = copyOnServer(entry, dir)
+        afterCopy(dir, target)
+    }
+
+    /** moves [entry] into the folder [dir] on the server, keeping its name */
+    fun moveTo(entry: RemoteEntry, dir: String, onDone: () -> Unit = {}) {
+        val dest = pathExpandHome(dir.trim().ifEmpty { "~" }, remote.home).trimEnd('/').ifEmpty { "/" }
+        val from = entry.path
+        val target = pathJoin(dest, entry.name)
+        if (target == from) { onDone(); return }
+        if (entry.isDir && (dest == from || pathRelativeTo(dest, from) != null)) {
+            message = "Cannot move ${entry.name} into itself"
+            return
+        }
+        val inside = { p: String -> p == from || pathRelativeTo(p, from) != null }
+        tabs.firstOrNull { inside(it.path) && it.dirty }?.let {
+            message = "Save or close ${it.title} before moving it"
+            return
+        }
+        launchIo("Could not move") {
+            val st = remote.stat(dest) ?: throw IllegalStateException("${pathName(dest)} does not exist")
+            if (!st.isDir) throw IllegalStateException("${pathName(dest)} is not a folder")
+            if (remote.stat(target) != null) throw IllegalStateException("${entry.name} already exists in ${pathName(dest)}")
+            runCatching { remote.rename(from, target) }.onFailure {
+                // SFTP rename cannot cross file systems, mv can
+                val r = remote.exec("mv -n -- ${shQuote(from)} ${shQuote(target)}", 600)
+                if (r.exitCode != 0 || remote.stat(target) == null) throw IllegalStateException(r.stderr.trim().ifEmpty { it.message ?: "mv failed" })
+            }
+            reloadDir(pathParent(from))
+            reloadDir(dest)
+            withMain {
+                tabs.filter { inside(it.path) }.forEach { closeTab(it, force = true) }
+                expanded.keys.filter(inside).forEach { expanded.remove(it) }
+                children.keys.filter(inside).forEach { children.remove(it) }
+                if (selectedPath?.let(inside) == true) selectedPath = target
+                if (dest != root) expanded[dest] = true
+                message = "Moved ${entry.name} to ${pathName(dest)}"
+                onDone()
+            }
+            refreshGit()
+        }
+    }
+
+    /** copies [entry] into [dir] on the server with `cp -a` and returns the new path */
+    private suspend fun copyOnServer(entry: RemoteEntry, dir: String): String {
+        if (entry.isDir && (dir == entry.path || pathRelativeTo(dir, entry.path) != null)) {
+            throw IllegalStateException("Cannot copy ${entry.name} into itself")
+        }
+        val target = freeName(dir, entry.name, entry.isDir)
+        val r = remote.exec("cp -a -- ${shQuote(entry.path)} ${shQuote(target)}", 600)
+        if (r.exitCode != 0) throw IllegalStateException(r.stderr.trim().ifEmpty { "cp exited with ${r.exitCode}" })
+        return target
+    }
+
+    /** `name` if it is free in [dir], otherwise `name copy`, `name copy 2`, … before the extension */
+    private fun freeName(dir: String, name: String, isDir: Boolean): String {
+        val dot = name.lastIndexOf('.')
+        val (base, ext) = if (!isDir && dot > 0) name.substring(0, dot) to name.substring(dot) else name to ""
+        var n = 0
+        while (true) {
+            val candidate = when (n) { 0 -> name; 1 -> "$base copy$ext"; else -> "$base copy $n$ext" }
+            val path = pathJoin(dir, candidate)
+            if (remote.stat(path) == null) return path
+            n++
+        }
+    }
+
+    private suspend fun afterCopy(dir: String, target: String) {
+        reloadDir(dir)
+        withMain {
+            if (dir != root) expanded[dir] = true
+            selectedPath = target
+            message = "Created ${pathName(target)}"
         }
         refreshGit()
     }

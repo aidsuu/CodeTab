@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Cut, copy, paste, duplicate, and move to another folder in the explorer. Copies use `cp -a` and moves use a rename on the server, so nothing is downloaded. A copy that would overwrite a file gets a free name such as `train copy.py`.
+- A right click with a mouse opens the explorer menu at the pointer. A right click on empty space in the explorer offers actions for the open folder.
+
+### Fixed
+
+- New terminals take the lowest free number, so a fresh login starts again at bash 1.
+- Tabs closed while the connection is down now end their tmux session after reconnecting.
+
 ## [0.4.0] - 2026-11-22
 
 ### Added

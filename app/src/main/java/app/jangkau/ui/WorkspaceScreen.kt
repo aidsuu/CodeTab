@@ -114,6 +114,19 @@ import app.jangkau.editor.Languages
 import app.jangkau.term.TerminalView
 import io.github.rosemoe.sora.widget.CodeEditor
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.composed
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 
 private data class Ask(val title: String, val initial: String, val confirm: String, val onOk: (String) -> Unit)
 
@@ -407,57 +420,137 @@ private fun ExplorerPanel(ws: WorkspaceState, onAsk: (Ask) -> Unit, onDelete: (R
         rows.isEmpty() && ws.filter.isNotBlank() -> Text("No files match \"${ws.filter}\" in the folders opened so far.", style = Ide.small.copy(color = Ide.textDim), modifier = Modifier.padding(18.dp))
         rows.isEmpty() -> Text("Empty folder", style = Ide.small.copy(color = Ide.textDim), modifier = Modifier.padding(18.dp))
     }
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
-        items(rows, key = { it.entry.path }) { row ->
-            var menu by remember { mutableStateOf(false) }
-            val e = row.entry
-            val active = ws.activeKey == e.path
-            val selected = active || ws.selectedPath == e.path
-            val fg = if (active) Ide.onPill else if (e.name.startsWith(".")) Ide.textDim else Ide.text
-            Box {
-                Row(
-                    Modifier.fillMaxWidth().height(32.dp).clip(Ide.itemShape)
-                        .background(if (active) Ide.pill else if (selected) Ide.selection else Color.Transparent)
-                        .combinedClickable(onClick = { ws.toggle(e) }, onLongClick = { ws.selectedPath = e.path; menu = true })
-                        .padding(start = (8 + row.depth * 14).dp, end = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (e.isDir) {
-                        Icon(if (row.expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null,
-                            tint = if (active) Ide.onPill else Ide.textDim, modifier = Modifier.size(16.dp))
-                    } else Spacer(Modifier.width(16.dp))
-                    FileIcon(e.name, e.isDir, row.expanded, tint = if (active) Ide.onPill else null, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
-                    Text(e.name, style = Ide.label.copy(color = fg, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    row.hint?.let {
-                        Text("  $it", style = Ide.small.copy(color = if (active) Ide.onPill.copy(alpha = 0.6f) else Ide.textDim),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    var rootMenu by remember { mutableStateOf<Offset?>(null) }
+    Box(Modifier.fillMaxSize().onRightClick(PointerEventPass.Main) { rootMenu = it }) {
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+            items(rows, key = { it.entry.path }) { row ->
+                var menuAt by remember { mutableStateOf<Offset?>(null) }
+                val e = row.entry
+                val active = ws.activeKey == e.path
+                val selected = active || ws.selectedPath == e.path
+                val isCut = ws.clipboard?.let { it.cut && it.entry.path == e.path } == true
+                val fg = if (active) Ide.onPill else if (e.name.startsWith(".")) Ide.textDim else Ide.text
+                Box {
+                    Row(
+                        Modifier.fillMaxWidth().height(32.dp).clip(Ide.itemShape)
+                            .background(if (active) Ide.pill else if (selected) Ide.selection else Color.Transparent)
+                            .onRightClick { ws.selectedPath = e.path; menuAt = it }
+                            .combinedClickable(onClick = { ws.toggle(e) }, onLongClick = { ws.selectedPath = e.path; menuAt = Offset.Unspecified })
+                            .alpha(if (isCut) 0.45f else 1f)
+                            .padding(start = (8 + row.depth * 14).dp, end = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (e.isDir) {
+                            Icon(if (row.expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null,
+                                tint = if (active) Ide.onPill else Ide.textDim, modifier = Modifier.size(16.dp))
+                        } else Spacer(Modifier.width(16.dp))
+                        FileIcon(e.name, e.isDir, row.expanded, tint = if (active) Ide.onPill else null, modifier = Modifier.padding(start = 2.dp, end = 6.dp))
+                        Text(e.name, style = Ide.label.copy(color = fg, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        row.hint?.let {
+                            Text("  $it", style = Ide.small.copy(color = if (active) Ide.onPill.copy(alpha = 0.6f) else Ide.textDim),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        gitBadge(ws, e)?.let { (letter, color) ->
+                            Text(letter, style = Ide.small.copy(color = if (active) Ide.onPill else color, fontWeight = FontWeight.SemiBold))
+                        }
                     }
-                    Spacer(Modifier.weight(1f))
-                    gitBadge(ws, e)?.let { (letter, color) ->
-                        Text(letter, style = Ide.small.copy(color = if (active) Ide.onPill else color, fontWeight = FontWeight.SemiBold))
+                    MenuAt(menuAt, default = Offset(48f, 32f), onDismiss = { menuAt = null }) { close ->
+                        FileMenuItems(ws, e, close, onAsk, onDelete) { copy(ctx, it); ws.message = "Path copied" }
                     }
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = Ide.itemShape, containerColor = Ide.cardRaised) {
-                    val dir = if (e.isDir) e.path else pathParent(e.path)
-                    if (!e.isDir && Languages.runKind(e.name) != null) {
-                        DropdownMenuItem(text = { Text("Run in terminal") }, onClick = { menu = false; ws.runFile(e.path) })
-                        DropdownMenuItem(text = { Text("Submit to SLURM (sbatch)") }, onClick = { menu = false; ws.runFile(e.path, slurm = true) })
-                    }
-                    DropdownMenuItem(text = { Text("New file…") }, onClick = {
-                        menu = false; onAsk(Ask("New file in ${pathName(dir)}", "", "Create") { ws.createFile(dir, it) })
-                    })
-                    DropdownMenuItem(text = { Text("New folder…") }, onClick = {
-                        menu = false; onAsk(Ask("New folder in ${pathName(dir)}", "", "Create") { ws.createFolder(dir, it) })
-                    })
-                    if (e.isDir) DropdownMenuItem(text = { Text("Set as working folder") }, onClick = { menu = false; ws.openFolder(e.path) })
-                    DropdownMenuItem(text = { Text("Open terminal here") }, onClick = { menu = false; ws.cdInTerminal(dir) })
-                    DropdownMenuItem(text = { Text("Rename…") }, onClick = {
-                        menu = false; onAsk(Ask("Rename ${e.name}", e.name, "Rename") { ws.rename(e, it) })
-                    })
-                    DropdownMenuItem(text = { Text("Copy path") }, onClick = { menu = false; copy(ctx, e.path); ws.message = "Path copied" })
-                    DropdownMenuItem(text = { Text("Delete…", color = Ide.deleted) }, onClick = { menu = false; onDelete(e) })
-                }
+            }
+        }
+        MenuAt(rootMenu, default = Offset.Zero, onDismiss = { rootMenu = null }) { close ->
+            FileMenuItems(ws, null, close, onAsk, onDelete) { copy(ctx, it); ws.message = "Path copied" }
+        }
+    }
+}
+
+/**
+ * Explorer actions for [e], or for the open folder itself when [e] is null (a right click on empty space).
+ * Folder targets act inside the folder, file targets inside the file's folder.
+ */
+@Composable
+private fun FileMenuItems(ws: WorkspaceState, e: RemoteEntry?, close: () -> Unit, onAsk: (Ask) -> Unit, onDelete: (RemoteEntry) -> Unit, copyText: (String) -> Unit) {
+    val dir = when {
+        e == null -> ws.root
+        e.isDir -> e.path
+        else -> pathParent(e.path)
+    }
+    val item = @Composable { label: String, enabled: Boolean, color: Color, action: () -> Unit ->
+        DropdownMenuItem(
+            text = { Text(label, style = Ide.label.copy(color = if (enabled) color else Ide.textDim.copy(alpha = 0.45f))) },
+            enabled = enabled, onClick = { close(); action() },
+            modifier = Modifier.height(36.dp).widthIn(min = 200.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+        )
+    }
+    val divider = @Composable { HorizontalDivider(Modifier.padding(vertical = 3.dp), color = Ide.border) }
+    if (e != null && !e.isDir && Languages.runKind(e.name) != null) {
+        item("Run in terminal", true, Ide.text) { ws.runFile(e.path) }
+        item("Submit to SLURM (sbatch)", true, Ide.text) { ws.runFile(e.path, slurm = true) }
+        divider()
+    }
+    item("New file…", true, Ide.text) { onAsk(Ask("New file in ${pathName(dir)}", "", "Create") { ws.createFile(dir, it) }) }
+    item("New folder…", true, Ide.text) { onAsk(Ask("New folder in ${pathName(dir)}", "", "Create") { ws.createFolder(dir, it) }) }
+    divider()
+    if (e != null) {
+        item("Cut", true, Ide.text) { ws.cutEntry(e) }
+        item("Copy", true, Ide.text) { ws.copyEntry(e) }
+    }
+    val clip = ws.clipboard
+    item(clip?.let { "Paste ${it.entry.name}" } ?: "Paste", clip != null, Ide.text) { ws.paste(dir) }
+    if (e != null) {
+        item("Duplicate", true, Ide.text) { ws.duplicate(e) }
+        item("Move to…", true, Ide.text) {
+            onAsk(Ask("Move ${e.name} to folder", pathParent(e.path), "Move") { ws.moveTo(e, it) })
+        }
+        item("Rename…", true, Ide.text) { onAsk(Ask("Rename ${e.name}", e.name, "Rename") { ws.rename(e, it) }) }
+    }
+    divider()
+    item("Copy path", true, Ide.text) { copyText(e?.path ?: ws.root) }
+    if (e?.isDir == true) item("Set as working folder", true, Ide.text) { ws.openFolder(e.path) }
+    item("Open terminal here", true, Ide.text) { ws.cdInTerminal(dir) }
+    if (e == null) item("Reload", true, Ide.text) { ws.refreshAll() }
+    if (e != null) {
+        divider()
+        item("Delete…", true, Ide.deleted) { onDelete(e) }
+    }
+}
+
+/** a dropdown menu anchored at [at] (pixels inside the parent); [Offset.Unspecified] means [default] in dp */
+@Composable
+private fun MenuAt(at: Offset?, default: Offset, onDismiss: () -> Unit, content: @Composable (close: () -> Unit) -> Unit) {
+    val density = LocalDensity.current
+    val pos = when {
+        at == null -> default
+        at.isSpecified -> with(density) { Offset(at.x.toDp().value, at.y.toDp().value) }
+        else -> default
+    }
+    Box(Modifier.offset(pos.x.dp, pos.y.dp).size(0.dp)) {
+        DropdownMenu(at != null, onDismiss, shape = Ide.itemShape, containerColor = Ide.cardRaised) {
+            content(onDismiss)
+        }
+    }
+}
+
+/**
+ * Calls [onClick] with the pointer position when the secondary mouse button is pressed.
+ * Rows listen in the Initial pass and consume the press, so a container listening in the Main pass
+ * only sees right clicks on its empty space.
+ */
+private fun Modifier.onRightClick(pass: PointerEventPass = PointerEventPass.Initial, onClick: (Offset) -> Unit): Modifier = composed {
+    val callback by rememberUpdatedState(onClick)
+    pointerInput(pass) {
+        awaitPointerEventScope {
+            while (true) {
+                val ev = awaitPointerEvent(pass)
+                if (ev.type != PointerEventType.Press || !ev.buttons.isSecondaryPressed) continue
+                if (pass == PointerEventPass.Main && ev.changes.any { it.isConsumed }) continue
+                ev.changes.forEach { it.consume() }
+                callback(ev.changes.first().position)
             }
         }
     }

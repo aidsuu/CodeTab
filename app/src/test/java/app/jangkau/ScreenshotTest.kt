@@ -6,6 +6,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import app.jangkau.core.Terminal
 import app.jangkau.core.parseGitStatus
 import app.jangkau.model.Hop
@@ -176,6 +183,31 @@ class ScreenshotTest {
         }
         settle()
         compose.onRoot().captureRoboImage("build/shots/01_workspace_explorer.png")
+    }
+
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun explorerRightClickMenu() {
+        lateinit var ws: WorkspaceState
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ws = androidx.compose.runtime.remember { workspace(scope, SidePanel.Explorer) }
+            JangkauTheme { WorkspaceScreen(ws, onDisconnect = {}, onReconnect = {}) }
+        }
+        settle()
+        val row = compose.onAllNodesWithText("environment.yml")[0]
+        row.performMouseInput { rightClick(center) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Duplicate").assertExists()
+        compose.onNodeWithText("Move to…").assertExists()
+        assertEquals("/home/user/climate-model/environment.yml", ws.selectedPath)
+        captureScreenRoboImage("build/shots/06_explorer_menu.png")
+
+        compose.onNodeWithText("Cut").performClick()
+        compose.waitForIdle()
+        assertTrue(ws.clipboard?.cut == true)
+        compose.onAllNodesWithText("data")[0].performMouseInput { rightClick(center) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Paste environment.yml").assertExists()
     }
 
     @Test fun workspaceGit() {
