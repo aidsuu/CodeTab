@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
 ### Added
 
 - Cut, copy, paste, duplicate, and move to another folder in the explorer. Copies use `cp -a` and moves use a rename on the server, so nothing is downloaded. A copy that would overwrite a file gets a free name such as `train copy.py`.
@@ -94,7 +96,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Running Python and shell files and submitting SLURM jobs.
 - Git panel with status, staging, commit, pull, push, fetch, and diffs.
 
-[Unreleased]: https://github.com/aidsuu/CodeTab/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/aidsuu/CodeTab/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/aidsuu/CodeTab/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aidsuu/CodeTab/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aidsuu/CodeTab/releases/tag/v0.3.0
 [0.2.3]: https://github.com/aidsuu/CodeTab/releases/tag/v0.2.3
